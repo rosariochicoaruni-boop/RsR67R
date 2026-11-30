@@ -731,3 +731,7 @@ details.mini > summary { cursor: pointer; color: var(--muted, #6b7390); font-siz
 /* Lançar: botão para criar uma categoria nova */
 .actions-grid .action.add-cat svg { background: transparent !important; border: 2px dashed var(--line) !important; stroke: var(--muted) !important; box-shadow: none !important; }
 .actions-grid .action.add-cat span { color: var(--muted); }
+
+/* Lançar: atalho Editar e títulos de grupo nos tipos do LAF */
+.panel-title .link-btn { border: 0; background: none; padding: 4px 2px; font: inherit; font-size: .85rem; font-weight: 600; color: var(--accent, #3b5bdb); cursor: pointer; }
+.grp-title { margin: 10px 0 2px; font-size: .85rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }

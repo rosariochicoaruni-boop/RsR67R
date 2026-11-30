@@ -88,16 +88,37 @@
     const prev = d.lafCats || { out: [], in: [] };
     const old = {}; for (const t of ["out", "in"]) for (const c of prev[t] || []) old[c.id] = c;
     const used = new Set(d.entries.map((e) => e.cat));
-    const names = (g) => { const l = Array.isArray(types[g]) && types[g].length ? types[g] : LAF_DEFAULT_TYPES[g]; return [...new Set(l.map((x) => String(x).trim()).filter((x) => x && x !== "Material do armazém"))]; };
-    const make = (g, name) => {
-      const id = `laf:${g}:${name}`, o = old[id];
-      return { id, name, group: g, color: o ? o.color : (g === "INCOME" ? "#5fe3a1" : LAF_GROUPS[g].color), icon: o ? o.icon : lafIcon(name, g), limit: o ? o.limit || 0 : 0 };
-    };
+    // lista vinda do LAF (mesmo vazia); sem resposta do LAF, os tipos de origem
+    const names = (g) => { const l = Array.isArray(types[g]) ? types[g] : LAF_DEFAULT_TYPES[g]; return [...new Set(l.map((x) => String(x).trim()).filter((x) => x && x !== "Material do armazém"))]; };
+    const make = (g, name) => lafCatMake(g, name, old[`laf:${g}:${name}`]);
     const out = []; for (const g of Object.keys(LAF_GROUPS)) for (const n of names(g)) out.push(make(g, n));
     const inc = names("INCOME").map((n) => make("INCOME", n));
     // um tipo que deixou de existir no LAF mas tem lançamentos fica guardado (escondido)
     for (const [t, list] of [["out", out], ["in", inc]]) for (const c of prev[t] || []) if (!list.some((x) => x.id === c.id) && used.has(c.id)) list.push({ ...c, off: true });
     d.lafCats = { out, in: inc };
+    // alterações feitas na Caderneta e ainda não aceites pelo LAF continuam a valer
+    for (const op of d.lafTypeOps || []) applyTypeOp(d, op, false);
+  }
+  function lafCatMake(g, name, o) {
+    return { id: `laf:${g}:${name}`, name, group: g, color: o ? o.color : (g === "INCOME" ? "#5fe3a1" : LAF_GROUPS[g].color), icon: o ? o.icon : lafIcon(name, g), limit: o ? o.limit || 0 : 0 };
+  }
+  // criar / mudar o nome / tirar um tipo do LAF nas categorias locais
+  function applyTypeOp(d, op, migrateEntries) {
+    const list = op.group === "INCOME" ? d.lafCats.in : d.lafCats.out;
+    const id = `laf:${op.group}:${op.name}`;
+    const i = list.findIndex((c) => c.id === id);
+    if (op.op === "add") { if (i < 0) list.push(lafCatMake(op.group, op.name)); else delete list[i].off; return; }
+    if (i < 0) return;
+    if (op.op === "remove") { if (d.entries.some((e) => e.cat === id)) list[i].off = true; else list.splice(i, 1); return; }
+    if (op.op === "rename") {
+      const to = `laf:${op.group}:${op.to}`;
+      if (list.some((c) => c.id === to)) return;
+      list[i] = { ...list[i], id: to, name: op.to, icon: list[i].icon };
+      if (!migrateEntries) return;
+      for (const e of d.entries) if (e.cat === id) e.cat = to;
+      for (const f of d.fixed) if (f.cat === id) f.cat = to;
+      for (const k of Object.keys(d.smsRules)) if (d.smsRules[k] === id) d.smsRules[k] = to;
+    }
   }
   const OLD_COLORS = { alim: "#d9752a", merc: "#2f9568", transp: "#7259c4", casa: "#4874a6", energ: "#b8941c", cred: "#2f93aa", saude: "#c9404f", famil: "#a85f22", lazer: "#984a8c", outros: "#7d8a85", salario: "#187a49", negocio: "#36985f", outent: "#5fae82" };
 
@@ -127,6 +148,7 @@
     if (!s.laf) s.laf = { on: false, url: "cotacoes.lafwoodworking.com", key: "", lastSync: 0, lastError: "", sent: 0 };
     if (!d.lafSent) d.lafSent = {};
     if (!s.mode) s.mode = s.laf.on ? "empresa" : "individual";
+    if (!Array.isArray(d.lafTypeOps)) d.lafTypeOps = [];
     if (!d.lafCats) buildLafCats(d, null);
     // 2.3.0: no modo individual os movimentos das SMS já não ficam à espera de categoria
     if (!s.smsAuto) { s.smsAuto = true; if (s.mode !== "empresa") for (const e of d.entries) if (e.auto && e.review) e.review = false; }
@@ -714,6 +736,20 @@
   // Vai buscar os tipos de despesa e de receita definidos no LAF (acção "tipos").
   // Servidor antigo sem esta acção: ficam os tipos de origem do LAF.
   async function lafRefreshTypes() {
+    if (data.lafTypeOps.length) {
+      const sentOps = data.lafTypeOps.slice();
+      const w = await lafPost({ action: "tipos_guardar", key: lafCfg().key, ops: sentOps });
+      if (w.json && w.json.ok && w.json.tipos) {
+        data.lafTypeOps = data.lafTypeOps.slice(sentOps.length);
+        buildLafCats(data, w.json.tipos);
+        lafCfg().typesAt = Date.now(); lafCfg().typesError = "";
+        persistOnly();
+        if (view === "lancar" || view === "ajustes") renderView();
+        return true;
+      }
+      lafCfg().typesError = w.json && w.json.error ? w.json.error : lafErrorText(w);
+      persistOnly();
+    }
     const r = await lafPost({ action: "tipos", key: lafCfg().key });
     if (!(r.json && r.json.ok && r.json.tipos)) return false;
     buildLafCats(data, r.json.tipos);
@@ -729,7 +765,7 @@
     if (!lafReady() || lafBusy) return null;
     lafBusy = true;
     try {
-      if (!lafCfg().typesAt || Date.now() - lafCfg().typesAt > 12 * 3600e3) await lafRefreshTypes();
+      if (!lafCfg().typesAt || Date.now() - lafCfg().typesAt > 12 * 3600e3 || data.lafTypeOps.length) await lafRefreshTypes();
       const sent = data.lafSent, now = Date.now();
       const pending = [], present = new Set();
       for (const e of data.entries) {
@@ -1166,7 +1202,7 @@
     }
     grid.classList.toggle("few", cats.length <= 6);
     for (const c of cats) grid.append(el("button", { type: "button", class: "action", style: colorVars(c.color), onclick: () => commit(c) }, svg(c.icon), el("span", { text: c.name })));
-    if (!empresa()) grid.append(el("button", { type: "button", class: "action add-cat", id: "addCat", "aria-label": "Criar nova categoria", onclick: newCategory }, svg("plus"), el("span", { text: "Nova" })));
+    if (!(empresa() && launch.type === "out" && launch.group === "SALARY")) grid.append(el("button", { type: "button", class: "action add-cat", id: "addCat", "aria-label": "Criar nova categoria", onclick: newCategory }, svg("plus"), el("span", { text: "Nova" })));
 
     const ws = usedWallets();
     if (!ws.some((w) => w.id === launch.w)) launch.w = ws[0] ? ws[0].id : "dinheiro";
@@ -1183,6 +1219,7 @@
   // criar uma categoria a partir do Lançar; se já houver valor digitado, fica logo lançado nela
   function newCategory() {
     const t = launch.type;
+    if (empresa()) { newLafType(t === "out" ? launch.group : "INCOME", true); return; }
     openForm({
       title: t === "out" ? "Nova categoria de gasto" : "Nova categoria de entrada",
       intro: exprTotal() ? `Os ${fmt(exprTotal())} digitados ficam lançados nesta categoria.` : "Depois pode mudar o ícone, a cor e o limite em Ajustes → Categorias.",
@@ -1196,6 +1233,30 @@
         const c = { id: uid(), name, color: CAT_PALETTE[catList(t).length % CAT_PALETTE.length], icon };
         data.cats[t].push(c); save();
         if (exprTotal()) commit(c); else { renderLaunch(); toast(`Categoria ${name} criada`); }
+      }
+    });
+  }
+
+  // novo tipo do LAF (modo empresarial); no Lançar, com valor digitado, fica logo lançado
+  function newLafType(group, fromLaunch) {
+    const isIn = group === "INCOME";
+    const groups = Object.keys(LAF_GROUPS).filter((g) => g !== "SALARY").map((g) => [g, LAF_GROUPS[g].name]);
+    const v0 = fromLaunch ? exprTotal() : 0;
+    openForm({
+      title: isIn ? "Novo tipo de receita" : "Novo tipo de despesa",
+      intro: (v0 ? `Os ${fmt(v0)} digitados ficam lançados neste tipo. ` : "") + typeSyncNote(),
+      fields: [
+        isIn ? null : { id: "group", label: "Grupo", type: "select", options: groups, value: group && group !== "SALARY" ? group : "OPERATING" },
+        { id: "name", label: "Nome", type: "text", placeholder: isIn ? "Ex.: Aluguer de máquinas" : "Ex.: Seguros, Publicidade", maxlength: 60 }
+      ].filter(Boolean),
+      submit: v0 ? "Criar e lançar" : "Criar",
+      onSubmit: (v) => {
+        const g = isIn ? "INCOME" : v.group;
+        const err = lafTypeEdit({ op: "add", group: g, name: v.name });
+        if (err) return err;
+        const c = catById(isIn ? "in" : "out", `laf:${g}:${v.name.trim().replace(/\s+/g, " ")}`);
+        if (!isIn) launch.group = g;
+        if (v0) commit(c); else { renderView(); toast(`Tipo ${c.name} criado`); }
       }
     });
   }
@@ -1231,6 +1292,11 @@
   }
 
   $("moreToggle").onclick = () => { $("more").open = !$("more").open; };
+  // atalho do Lançar para criar e editar categorias / tipos em Ajustes
+  $("catEdit").onclick = () => {
+    openSec.categorias = true; location.hash = "#ajustes";
+    setTimeout(() => { const f = [...document.querySelectorAll("#ajustesBody summary")].find((x) => /Categorias|Tipos/.test(x.textContent)); if (f) f.scrollIntoView({ block: "start" }); }, 80);
+  };
   $("more").addEventListener("toggle", () => $("moreToggle").setAttribute("aria-expanded", String($("more").open)));
   $("typeOut").onclick = () => setLaunchType("out");
   $("typeIn").onclick = () => setLaunchType("in");
@@ -1832,6 +1898,24 @@
     if (view === "ajustes" || view === "resumo") renderView();
   };
 
+  // Criar / mudar / tirar um tipo do LAF (modo empresarial). Devolve uma mensagem de erro ou "".
+  function lafTypeEdit(op) {
+    if (op.group === "SALARY") return "Os tipos de salário são fixos no LAF.";
+    const clean = (t) => String(t || "").trim().replace(/\s+/g, " ").slice(0, 60);
+    op = { ...op, name: clean(op.name), to: op.to != null ? clean(op.to) : undefined };
+    if (!op.name || (op.op === "rename" && !op.to)) return "Escreva o nome do tipo.";
+    if (/^material do armaz[ée]m$/i.test(op.op === "rename" ? op.to : op.name)) return "Esse tipo é reservado ao armazém do LAF.";
+    const list = op.group === "INCOME" ? data.lafCats.in : data.lafCats.out;
+    const taken = (n) => list.some((c) => c.group === op.group && !c.off && c.name.toLowerCase() === n.toLowerCase());
+    if (op.op === "add" && taken(op.name)) return `Já existe o tipo ${op.name}.`;
+    if (op.op === "rename") { if (op.to === op.name) return ""; if (taken(op.to)) return `Já existe o tipo ${op.to}.`; }
+    applyTypeOp(data, op, true);
+    data.lafTypeOps.push(op);
+    save();
+    return "";
+  }
+  const typeSyncNote = () => !lafCfg().key ? "Fica neste celular; vai para o LAF quando ligar ao LAF." : lafCfg().typesError ? `Ainda não foi para o LAF: ${lafCfg().typesError}` : "Também muda no LAF financeiro.";
+
   // ================= Modo de uso =================
   function setMode(m) {
     if (data.settings.mode === m) return;
@@ -2064,27 +2148,35 @@
   function catEditor(t) {
     const lafMode = empresa();
     const panel = el("div", { class: "stack" }, el("h3", { class: "panel-title", text: t === "out" ? (lafMode ? "Tipos de despesa" : "Gastos") : (lafMode ? "Tipos de receita" : "Entradas") }),
-      el("p", { class: "muted", text: (lafMode ? "Os nomes vêm do LAF financeiro (mude-os lá, em Definições). " : "") + (t === "out" ? "Toque no ícone para o trocar. Defina um limite por mês para receber um aviso aos 80% e ao passar." : "Toque no ícone para o trocar.") }));
+      el("p", { class: "muted", text: (t === "out" ? "Toque no ícone para o trocar. Defina um limite por mês para receber um aviso aos 80% e ao passar." : "Toque no ícone para o trocar.") }));
     const used = new Set(data.entries.filter((e) => e.t === t).map((e) => e.cat));
-    if (lafMode && t === "out") panel.append(el("div", { class: "nag" },
-      el("span", { text: "Está no modo Empresarial: as categorias são os tipos do LAF. Para criar as suas categorias, use o modo Individual." }),
-      el("button", { type: "button", class: "btn small primary", id: "toIndividual", text: "Mudar para Individual", onclick: () => setMode("individual") })));
-    for (const c of catList(t)) {
+    if (lafMode) panel.append(el("p", { class: lafCfg().typesError && data.lafTypeOps.length ? "err" : "muted", text: (t === "out" ? "Tipos de despesa do LAF, por grupo. " : "Tipos de receita do LAF. ") + "Pode criar, mudar o nome e tirar tipos. " + typeSyncNote() + (data.lafTypeOps.length && lafCfg().key ? ` (${data.lafTypeOps.length} por enviar)` : "") }));
+    let lastGroup = null;
+    const order = Object.keys(LAF_GROUPS);
+    const shown = lafMode && t === "out" ? catList(t).slice().sort((a, b) => order.indexOf(a.group) - order.indexOf(b.group)) : catList(t);
+    for (const c of shown) {
+      if (lafMode && t === "out" && c.group !== lastGroup) { lastGroup = c.group; panel.append(el("h4", { class: "grp-title", text: LAF_GROUPS[c.group] ? LAF_GROUPS[c.group].name : c.group })); }
       const icon = el("button", { type: "button", class: "icon-pick", "aria-label": "Trocar ícone de " + c.name }, svg(c.icon));
       icon.onclick = () => { const i = CAT_ICON_CHOICES.indexOf(c.icon); c.icon = CAT_ICON_CHOICES[(i + 1) % CAT_ICON_CHOICES.length]; save(); icon.replaceChildren(svg(c.icon)); };
-      const name = el("input", { value: lafMode ? catLabel(c) : c.name, maxlength: 24, "aria-label": "Nome da categoria" });
-      if (lafMode) name.readOnly = true;
-      name.addEventListener("change", () => { const v = name.value.trim(); if (v) { c.name = v; save(); toast("Categoria renomeada"); } else name.value = c.name; });
+      const name = el("input", { value: c.name, maxlength: lafMode ? 60 : 24, "aria-label": "Nome da categoria" });
+      if (lafMode && c.group === "SALARY") name.readOnly = true;
+      name.addEventListener("change", () => {
+        const v = name.value.trim();
+        if (!v) { name.value = c.name; return; }
+        if (lafMode) { const err = lafTypeEdit({ op: "rename", group: c.group, name: c.name, to: v }); if (err) { name.value = c.name; toast(err); } else { toast("Tipo renomeado"); renderAjustes(); } return; }
+        c.name = v; save(); toast("Categoria renomeada"); renderAjustes();
+      });
       const color = el("input", { type: "color", value: c.color, "aria-label": "Cor de " + c.name });
       color.addEventListener("change", () => { c.color = color.value; save(); });
       let armed = false;
       const del = el("button", { type: "button", class: "btn icon danger-outline", "aria-label": "Remover " + c.name, text: "✕" });
       del.onclick = () => {
         if (catList(t).length <= 1) { toast("Precisa de pelo menos uma categoria."); return; }
-        if (!armed) { armed = true; del.textContent = used.has(c.id) ? "Remover? Lançamentos ficam sem categoria" : "Remover?"; del.className = "btn small danger"; return; }
+        if (!armed) { armed = true; del.textContent = lafMode ? (used.has(c.id) ? "Tirar? Os lançamentos ficam" : "Tirar do LAF?") : used.has(c.id) ? "Remover? Lançamentos ficam sem categoria" : "Remover?"; del.className = "btn small danger"; return; }
+        if (lafMode) { const err = lafTypeEdit({ op: "remove", group: c.group, name: c.name }); if (err) toast(err); renderAjustes(); return; }
         data.cats[t] = catList(t).filter((x) => x.id !== c.id); save(); renderAjustes();
       };
-      panel.append(el("div", { class: "setrow" }, icon, name, color, lafMode ? null : del));
+      panel.append(el("div", { class: "setrow" }, icon, name, color, lafMode && c.group === "SALARY" ? null : del));
       if (t === "out") {
         const lim = el("input", { inputmode: "decimal", autocomplete: "off", placeholder: "sem limite", value: c.limit ? fmtPlain(c.limit) : "", "aria-label": "Limite mensal de " + c.name });
         lim.addEventListener("change", () => {
@@ -2095,7 +2187,8 @@
         panel.append(el("div", { class: "setrow-sub" }, el("span", { text: "Limite/mês" }), lim));
       }
     }
-    if (!lafMode) panel.append(el("button", { type: "button", class: "btn", text: "+ Nova categoria", onclick: () => {
+    if (lafMode) panel.append(el("button", { type: "button", class: "btn", id: t === "out" ? "newLafOut" : "newLafIn", text: t === "out" ? "+ Novo tipo de despesa" : "+ Novo tipo de receita", onclick: () => newLafType(t === "out" ? "OPERATING" : "INCOME", false) }));
+    else panel.append(el("button", { type: "button", class: "btn", text: "+ Nova categoria", onclick: () => {
       catList(t).push({ id: uid(), name: "Nova categoria", color: CAT_PALETTE[catList(t).length % CAT_PALETTE.length], icon: "tag" }); save(); renderAjustes();
       const input = [...document.querySelectorAll("#ajustesBody input:not([type])")].find((i) => i.value === "Nova categoria");
       if (input) { input.focus(); input.select(); }
@@ -2147,7 +2240,7 @@
   }
 
   // ================= Arranque =================
-  const APP_VERSION = "2.3.1";
+  const APP_VERSION = "2.4.0";
   const IN_APK = /CadernetaApp/.test(navigator.userAgent);
   window.__cadernetaVoltar = () => {
     if (!$("lock").hidden) return false;
