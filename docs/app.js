@@ -1166,6 +1166,7 @@
     }
     grid.classList.toggle("few", cats.length <= 6);
     for (const c of cats) grid.append(el("button", { type: "button", class: "action", style: colorVars(c.color), onclick: () => commit(c) }, svg(c.icon), el("span", { text: c.name })));
+    if (!empresa()) grid.append(el("button", { type: "button", class: "action add-cat", id: "addCat", "aria-label": "Criar nova categoria", onclick: newCategory }, svg("plus"), el("span", { text: "Nova" })));
 
     const ws = usedWallets();
     if (!ws.some((w) => w.id === launch.w)) launch.w = ws[0] ? ws[0].id : "dinheiro";
@@ -1176,6 +1177,27 @@
     const d = $("date").value;
     $("moreSummary").textContent = `${walletById(launch.w).name} · ${d === today() ? "hoje" : dayName(d).toLowerCase()}${$("note").value ? " · " + $("note").value : ""}`;
     renderDisplay();
+  }
+
+  const CAT_PALETTE = ["#ff9f5a", "#4fd1a1", "#a58bff", "#5b9dff", "#ffd25a", "#4cc9f0", "#ff6b8b", "#f6a6ff", "#7ee0ff"];
+  // criar uma categoria a partir do Lançar; se já houver valor digitado, fica logo lançado nela
+  function newCategory() {
+    const t = launch.type;
+    openForm({
+      title: t === "out" ? "Nova categoria de gasto" : "Nova categoria de entrada",
+      intro: exprTotal() ? `Os ${fmt(exprTotal())} digitados ficam lançados nesta categoria.` : "Depois pode mudar o ícone, a cor e o limite em Ajustes → Categorias.",
+      fields: [{ id: "name", label: "Nome", type: "text", placeholder: t === "out" ? "Ex.: Escola, Igreja, Cabeleireiro" : "Ex.: Renda de casa, Vendas", maxlength: 24 }],
+      submit: exprTotal() ? "Criar e lançar" : "Criar",
+      onSubmit: (v) => {
+        const name = v.name.trim();
+        if (!name) return "Escreva o nome da categoria.";
+        if (catList(t).some((c) => c.name.toLowerCase() === name.toLowerCase())) return `Já existe a categoria ${name}.`;
+        const icon = ({ escola: "book", igreja: "igreja", cafe: "cafe", roupa: "roupa", presente: "gift" })[normParty(name).split(" ")[0]] || "tag";
+        const c = { id: uid(), name, color: CAT_PALETTE[catList(t).length % CAT_PALETTE.length], icon };
+        data.cats[t].push(c); save();
+        if (exprTotal()) commit(c); else { renderLaunch(); toast(`Categoria ${name} criada`); }
+      }
+    });
   }
 
   function shakeDisplay(msg) {
@@ -2044,6 +2066,9 @@
     const panel = el("div", { class: "stack" }, el("h3", { class: "panel-title", text: t === "out" ? (lafMode ? "Tipos de despesa" : "Gastos") : (lafMode ? "Tipos de receita" : "Entradas") }),
       el("p", { class: "muted", text: (lafMode ? "Os nomes vêm do LAF financeiro (mude-os lá, em Definições). " : "") + (t === "out" ? "Toque no ícone para o trocar. Defina um limite por mês para receber um aviso aos 80% e ao passar." : "Toque no ícone para o trocar.") }));
     const used = new Set(data.entries.filter((e) => e.t === t).map((e) => e.cat));
+    if (lafMode && t === "out") panel.append(el("div", { class: "nag" },
+      el("span", { text: "Está no modo Empresarial: as categorias são os tipos do LAF. Para criar as suas categorias, use o modo Individual." }),
+      el("button", { type: "button", class: "btn small primary", id: "toIndividual", text: "Mudar para Individual", onclick: () => setMode("individual") })));
     for (const c of catList(t)) {
       const icon = el("button", { type: "button", class: "icon-pick", "aria-label": "Trocar ícone de " + c.name }, svg(c.icon));
       icon.onclick = () => { const i = CAT_ICON_CHOICES.indexOf(c.icon); c.icon = CAT_ICON_CHOICES[(i + 1) % CAT_ICON_CHOICES.length]; save(); icon.replaceChildren(svg(c.icon)); };
@@ -2071,8 +2096,7 @@
       }
     }
     if (!lafMode) panel.append(el("button", { type: "button", class: "btn", text: "+ Nova categoria", onclick: () => {
-      const palette = ["#ff9f5a", "#4fd1a1", "#a58bff", "#5b9dff", "#ffd25a", "#4cc9f0", "#ff6b8b", "#f6a6ff", "#7ee0ff"];
-      catList(t).push({ id: uid(), name: "Nova categoria", color: palette[catList(t).length % palette.length], icon: "tag" }); save(); renderAjustes();
+      catList(t).push({ id: uid(), name: "Nova categoria", color: CAT_PALETTE[catList(t).length % CAT_PALETTE.length], icon: "tag" }); save(); renderAjustes();
       const input = [...document.querySelectorAll("#ajustesBody input:not([type])")].find((i) => i.value === "Nova categoria");
       if (input) { input.focus(); input.select(); }
     } }));
@@ -2123,7 +2147,7 @@
   }
 
   // ================= Arranque =================
-  const APP_VERSION = "2.3.0";
+  const APP_VERSION = "2.3.1";
   const IN_APK = /CadernetaApp/.test(navigator.userAgent);
   window.__cadernetaVoltar = () => {
     if (!$("lock").hidden) return false;

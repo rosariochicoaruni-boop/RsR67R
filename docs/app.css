@@ -727,3 +727,7 @@ html[data-tema="escuro"] select option { background: #1e1e1e; color: #e8e8e8; }
 .dev-name { display: flex; flex-direction: column; min-width: 0; }
 .dev-name .muted { font-size: 13px; }
 details.mini > summary { cursor: pointer; color: var(--muted, #6b7390); font-size: 14px; margin: 2px 0 6px; }
+
+/* Lançar: botão para criar uma categoria nova */
+.actions-grid .action.add-cat svg { background: transparent !important; border: 2px dashed var(--line) !important; stroke: var(--muted) !important; box-shadow: none !important; }
+.actions-grid .action.add-cat span { color: var(--muted); }
