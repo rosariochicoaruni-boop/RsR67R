@@ -37,7 +37,7 @@ object SmsLeitor {
         val c = corpo.lowercase()
         if (c.contains("otp") && !c.contains("saldo")) return false
         val temValor = Regex("""\d\s?mt\b""").containsMatchIn(c)
-        val conhecido = listOf("mola", "pesa", "bci", "bim", "millennium", "standard", "absa", "moza", "banco", "fnb", "nedbank", "letshego", "ecobank")
+        val conhecido = listOf("mola", "pesa", "movitel", "vodacom", "bci", "bim", "millennium", "standard", "absa", "moza", "banco", "fnb", "nedbank", "letshego", "ecobank")
             .any { r.contains(it) || c.contains(it) }
         return temValor && (conhecido || c.contains("saldo"))
     }
@@ -49,7 +49,15 @@ object SmsLeitor {
         val cortada = JSONArray()
         val inicio = maxOf(0, fila.length() - MAX_FILA)
         for (i in inicio until fila.length()) cortada.put(fila.get(i))
-        prefs(ctx).edit().putString("fila", cortada.toString()).apply()
+        prefs(ctx).edit().putString("fila", cortada.toString()).commit()
+    }
+
+    /** Lê e esvazia a fila de uma só vez (uma SMS que chegue a meio não se perde). */
+    @Synchronized
+    fun tirar(ctx: Context): String {
+        val fila = prefs(ctx).getString("fila", "[]") ?: "[]"
+        prefs(ctx).edit().putString("fila", "[]").commit()
+        return fila
     }
 
     @Synchronized
@@ -59,9 +67,16 @@ object SmsLeitor {
     fun limpar(ctx: Context) = prefs(ctx).edit().putString("fila", "[]").apply()
 
     /** Mensagens já recebidas nos últimos [dias] dias (para a primeira importação). */
-    fun antigas(ctx: Context, dias: Int): String {
+    fun antigas(ctx: Context, dias: Int): String =
+        desde(ctx, System.currentTimeMillis() - dias.coerceIn(1, 365) * 86_400_000L)
+
+    /**
+     * Mensagens da caixa de entrada recebidas depois de [desde] (ms).
+     * Ao abrir a Caderneta volta a ver a caixa de entrada: assim não se perde nenhuma SMS
+     * mesmo quando o Android não acordou a app (poupança de bateria, Xiaomi/Tecno/Itel, etc.).
+     */
+    fun desde(ctx: Context, desde: Long): String {
         val out = JSONArray()
-        val desde = System.currentTimeMillis() - dias.coerceIn(1, 365) * 86_400_000L
         try {
             ctx.contentResolver.query(
                 Telephony.Sms.Inbox.CONTENT_URI,
@@ -69,14 +84,14 @@ object SmsLeitor {
                 "${Telephony.Sms.DATE} > ?", arrayOf(desde.toString()),
                 "${Telephony.Sms.DATE} ASC",
             )?.use { c ->
-                while (c.moveToNext() && out.length() < 1000) {
+                while (c.moveToNext() && out.length() < 1500) {
                     val de = c.getString(0) ?: ""
                     val corpo = c.getString(1) ?: ""
                     if (relevante(de, corpo)) out.put(JSONObject().put("from", de).put("body", corpo).put("ts", c.getLong(2)))
                 }
             }
-        } catch (e: SecurityException) {
-            // sem permissão: devolve lista vazia
+        } catch (e: Exception) {
+            // sem permissão ou caixa de entrada indisponível: devolve lista vazia
         }
         return out.toString()
     }

@@ -128,6 +128,8 @@
     if (!d.lafSent) d.lafSent = {};
     if (!s.mode) s.mode = s.laf.on ? "empresa" : "individual";
     if (!d.lafCats) buildLafCats(d, null);
+    // 2.3.0: no modo individual os movimentos das SMS já não ficam à espera de categoria
+    if (!s.smsAuto) { s.smsAuto = true; if (s.mode !== "empresa") for (const e of d.entries) if (e.auto && e.review) e.review = false; }
     if (!d.profile) d.profile = { name: "", phone: "", email: "", photo: "" };
     if (!d.cloud) d.cloud = { on: false, url: s.laf.url || "cotacoes.lafwoodworking.com", email: "", token: "", dev: "", devName: "", cursor: 0, lastSync: 0, lastError: "", sent: {}, devices: [] };
     if (!d.cloud.dev) d.cloud.dev = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -392,10 +394,15 @@
     const low = (String(from || "") + " " + b).toLowerCase();
     const r = (re) => b.match(new RegExp(re, "i"));
     const fromLow = String(from || "").toLowerCase();
-    const wallet = /e-?mola/.test(fromLow) ? "emola" : /m-?pesa/.test(fromLow) ? "mpesa" : /e-?mola/.test(low) ? "emola" : /m-?pesa/.test(low) ? "mpesa"
+    // carteira: primeiro pelo remetente, depois pelo texto (o e-Mola nem sempre escreve "e-Mola" na mensagem)
+    const wallet = /e-?mola|movitel/.test(fromLow) ? "emola" : /m-?pesa|vodacom/.test(fromLow) ? "mpesa"
+      : /\bm-?pesa\b|mpesa e facil/.test(low) ? "mpesa" : /e-?mola|movitel/.test(low) ? "emola"
+      : /\b(bci|bim|millennium|standard ?bank|absa|moza|banco|fnb|nedbank|letshego|access bank|ecobank|socremo|bni)\b/.test(fromLow) ? "banco"
+      : /id da transac[cç]?[aã]o|o seu novo saldo|novo saldo:|ligue para 100/.test(low) ? "emola"
+      : /\bconfirmado [a-z0-9]{8,}|o teu novo saldo|liga 100/.test(low) ? "mpesa"
       : /\b(bci|bim|millennium|standard ?bank|absa|moza|banco|fnb|nedbank|letshego|access bank|ecobank|socremo|bni)\b/.test(low) ? "banco" : null;
     if (!wallet || !/\d\s?MT/i.test(b)) return null;
-    let kind = null, amount = null, party = "", content = "", m;
+    let kind = null, amount = null, party = "", content = "", m, send = false;
     const failed = /falhou|sem sucesso|n[aã]o tens saldo|saldo insuficiente|n[aã]o foi poss[ií]vel/i.test(b);
     if (failed) { /* não houve movimento: só o saldo conta */ }
     else if (/EDM\s+Credelec/i.test(b) && (m = r("(?:Recarga|C[oó]digo(?:\\s*\\d)?:?)\\s+([\\d ]{10,}?)\\s+Contador"))) {
@@ -406,7 +413,7 @@
     else if ((m = r("Recebe(?:u|ste) " + AMT + " do Agente"))) { kind = "deposit"; amount = smsNum(m[1]); }
     else if ((m = r("pagamento Credelec com um valor de " + AMT))) { kind = "out"; amount = smsNum(m[1]); party = "EDM"; }
     else if ((m = r("receber dinheiro d[aoe] m-?Pesa\\s+(.+?)\\s+(?:as|às)\\b")) && r("montante:?\\s*" + AMT)) { kind = "in"; amount = smsNum(r("montante:?\\s*" + AMT)[1]); party = m[1] + " (M-Pesa)"; }
-    else if ((m = r("Enviou para o m-?pesa\\s+(\\+?\\d{6,})")) && r("valor:?\\s*" + AMT)) { kind = "out"; amount = smsNum(r("valor:?\\s*" + AMT)[1]); party = "M-Pesa " + m[1]; }
+    else if ((m = r("Enviou para o m-?pesa\\s+(\\+?\\d{6,})")) && r("valor:?\\s*" + AMT)) { kind = "out"; amount = smsNum(r("valor:?\\s*" + AMT)[1]); party = "M-Pesa " + m[1]; send = true; }
     else if ((m = r("opera[cç][aã]o de compra no valor de " + AMT + ".*?(?:na entidade|entidade)\\s+(.+?)\\s+(?:com refer|aos\\b)"))) { kind = "out"; amount = smsNum(m[1]); party = m[2]; }
     else if ((m = r("levantamento de " + AMT)) || (m = r("Levanta(?:ste|u) " + AMT))) { kind = "withdraw"; amount = smsNum(m[1]); }
     else if ((m = r("Compra(?:ste|u) (.+?) atrav[eé]s d[oe] M-?Pesa")) && (m = [m[0], m[1], r("no valor de " + AMT)]) && m[2]) {
@@ -416,13 +423,14 @@
     else if ((m = r("Recebe(?:u|ste) " + AMT + " de ([^,]+),\\s*(.+?)\\s+(?:as|às)\\b"))) { kind = "in"; amount = smsNum(m[1]); party = m[3]; }
     else if ((m = r("Recebe(?:u|ste) " + AMT + "(?: de (.+?)(?:\\s+(?:as|às)\\b|[.,]))?"))) { kind = "in"; amount = smsNum(m[1]); party = m[2] || ""; }
     else if ((m = r("Transferi(?:ste|u) " + AMT))) {
-      kind = "out"; amount = smsNum(m[1]);
+      kind = "out"; amount = smsNum(m[1]); send = true;
       const n = r("nome:\\s*(.+?)\\s+(?:as|às)\\b") || r("para\\s+\\+?\\d{6,}\\s*-\\s*(.+?)\\s+aos\\b") || r("para\\s+(\\+?\\d{6,})\\s+aos\\b");
       party = n ? n[1] : "";
     }
     else if ((m = r("pagamento de " + AMT + "\\s+(?:para|a|ao|à)\\s+(.+?)(?:\\s+(?:as|às)\\b|\\.\\s|,|$)"))) { kind = "out"; amount = smsNum(m[1]); party = m[2]; }
     else if ((m = r("(?:pagamento|compra|d[ée]bito|envio|enviou|envias?te|pagou|pagaste) de " + AMT))) { kind = "out"; amount = smsNum(m[1]); }
-    else if ((m = r("(?:cr[ée]dito|dep[óo]sito|recebimento) de " + AMT))) { kind = "in"; amount = smsNum(m[1]); }
+    else if ((m = r("(?:cr[ée]dito|dep[óo]sito|recebimento|transfer[eê]ncia recebida) de " + AMT)) || (m = r(AMT + " (?:foi|foram) (?:creditad|recebid|depositad)"))) { kind = "in"; amount = smsNum(m[1]); }
+    else if ((m = r("(?:envias?te|enviou|transferiu|transferiste) " + AMT))) { kind = "out"; amount = smsNum(m[1]); send = true; }
     const bal = r("saldo[^0-9]{0,30}?" + AMT);
     // Sem movimento (falhou, consulta de saldo): serve só para acertar o saldo
     if (!kind && bal) { kind = "bal"; amount = 0; }
@@ -446,7 +454,7 @@
     if (!/^\+?\d{6,}$/.test(party.trim())) party = party.replace(/^\d{6,}\s*,?\s*/, "");
     party = party.trim();
     return { wallet, kind, amount, fee: fee ? smsNum(fee[1]) : 0, bal: bal ? smsNum(bal[1]) : null, id: id ? id[1] : null,
-      party: party ? (/^\+?\d+$/.test(party) ? party : titleCase(party).replace(/m-?pesa/i, "M-Pesa")) : "", content: content || (cont ? cont[1].trim() : ""), d, ts: t, body: b };
+      party: party ? (/^\+?\d+$/.test(party) ? party : titleCase(party).replace(/m-?pesa/i, "M-Pesa")) : "", content: content || (cont ? cont[1].trim() : ""), d, ts: t, body: b, send };
   }
 
   // Empresas conhecidas: categoria automática (pode ser mudada; a escolha passa a valer depois)
@@ -493,9 +501,17 @@
     }
     return b;
   }
+  function ensureEnviosCat() {
+    if (!data.cats.out.some((c) => c.id === "envios")) data.cats.out.push({ id: "envios", name: "Transferências", color: "#4f86ff", icon: "transfer" });
+    return "envios";
+  }
   function applySms(p) {
     const key = p.id || ("h" + Array.from(p.body).reduce((h, c) => (h * 31 + c.charCodeAt(0)) | 0, 7));
-    if (data.smsSeen.includes(key)) return -1;
+    // a mesma SMS pode chegar pela fila e pela caixa de entrada: também se reconhece pelo conteúdo
+    const fp = "f" + [p.wallet, p.kind, p.amount, p.bal, Math.round(p.ts / 60000)].join("|");
+    if (data.smsSeen.includes(key) || data.smsSeen.includes(fp)) return -1;
+    // modo individual: tudo entra e desconta sozinho; a categoria pode ser mudada depois
+    const ask = empresa();
     if (!(cloudOn() && PHONE_WALLETS.includes(p.wallet)) && !wallets().some((x) => x.id === p.wallet)) return 0;
     const wid = smsWallet(p.wallet);
     const w = walletById(wid);
@@ -505,7 +521,9 @@
     const note = p.party === "Vodacom" && p.content ? `${p.content} (M-Pesa)` : (p.party || p.content || "");
     let n = 0;
     if (p.kind === "credelec") {
-      const pay = data.entries.filter((e) => e.auto && e.t === "out" && normParty(e.party) === "edm" && !e.token && Math.abs(e.ts - p.ts) < 6 * 3600e3 && (!p.amount || e.v === p.amount))
+      // o recibo pode chegar atrasado: até 24 h se o valor for igual, 6 h se a mensagem não tiver valor
+      const near = (ts, same) => Math.abs(ts - p.ts) < (same ? 24 : 6) * 3600e3;
+      const pay = data.entries.filter((e) => e.auto && e.t === "out" && normParty(e.party) === "edm" && !e.token && near(e.ts, p.amount && e.v === p.amount) && (!p.amount || e.v === p.amount))
         .sort((a, b) => Math.abs(a.ts - p.ts) - Math.abs(b.ts - p.ts))[0];
       if (pay) { pay.token = p.token; pay.note = `EDM · recarga ${p.token}${p.kwh ? ` (${p.kwh} kWh)` : ""}`; }
       else { data.credelecPending = (data.credelecPending || []).concat([{ token: p.token, kwh: p.kwh, amount: p.amount, ts: p.ts }]).slice(-20); }
@@ -518,13 +536,14 @@
     }
     else if (p.kind === "withdraw") {
       ensureLevantCat();
-      data.entries.push({ id: uid(), t: "out", v: p.amount, cat: "levant", note: "Levantamento no agente", review: true, ...base }); n++;
+      data.entries.push({ id: uid(), t: "out", v: p.amount, cat: "levant", note: "Levantamento no agente", review: ask, ...base }); n++;
     } else {
       const t = p.kind;
       const known = ruleCat(rule, t);
-      const entry = { id: uid(), t, v: p.amount, cat: known || defaultCat(t), note, party: p.party, review: !known, ...base };
+      const fallback = !ask && t === "out" && p.send ? ensureEnviosCat() : defaultCat(t);
+      const entry = { id: uid(), t, v: p.amount, cat: known || fallback, note, party: p.party, review: ask && !known, ...base };
       if (normParty(p.party) === "edm" && data.credelecPending) {
-        const i = data.credelecPending.findIndex((c) => Math.abs(c.ts - p.ts) < 6 * 3600e3 && (!c.amount || c.amount === p.amount));
+        const i = data.credelecPending.findIndex((c) => Math.abs(c.ts - p.ts) < (c.amount === p.amount ? 24 : 6) * 3600e3 && (!c.amount || c.amount === p.amount));
         if (i >= 0) { const c = data.credelecPending.splice(i, 1)[0]; entry.token = c.token; entry.note = `EDM · recarga ${c.token}${c.kwh ? ` (${c.kwh} kWh)` : ""}`; }
       }
       data.entries.push(entry); n++;
@@ -539,8 +558,8 @@
       data.settings.walletsSet = true;
       syncedNow[wid] = p.bal;
     }
-    data.smsSeen.push(key);
-    if (data.smsSeen.length > 2000) data.smsSeen = data.smsSeen.slice(-1500);
+    data.smsSeen.push(key, fp);
+    if (data.smsSeen.length > 4000) data.smsSeen = data.smsSeen.slice(-3000);
     return n;
   }
   // Recebe mensagens {from, body, ts} e cria os lançamentos. Devolve quantos movimentos entraram.
@@ -556,10 +575,19 @@
   function pullSms(showToast = true) {
     if (!android || !android.smsPendentes) return;
     let list = [];
-    try { list = JSON.parse(android.smsPendentes() || "[]"); } catch (e) { list = []; }
+    try {
+      if (android.smsTirar) list = JSON.parse(android.smsTirar() || "[]");
+      else { list = JSON.parse(android.smsPendentes() || "[]"); android.smsLimpar(); }
+    } catch (e) { list = []; }
+    // rever a caixa de entrada desde a última vez (com margem): apanha SMS que o Android não entregou à app
+    const sms = data.settings.sms;
+    if (android.smsDesde) {
+      const since = Math.max(0, (sms.scanAt || Date.now() - 3 * 86400e3) - 6 * 3600e3);
+      try { list = list.concat(JSON.parse(android.smsDesde(String(since)) || "[]")); } catch (e) { /* ignorar */ }
+      sms.scanAt = Date.now(); persistOnly();
+    }
     if (!list.length) return;
     const n = processSms(list);
-    try { android.smsLimpar(); } catch (e) { /* ignorar */ }
     const synced = Object.entries(syncedNow).map(([id, b]) => `${walletById(id).name} ${fmt(b)}`).join(", ");
     if (n || synced) renderView();
     if (!showToast) return;
@@ -2095,7 +2123,7 @@
   }
 
   // ================= Arranque =================
-  const APP_VERSION = "2.2.1";
+  const APP_VERSION = "2.3.0";
   const IN_APK = /CadernetaApp/.test(navigator.userAgent);
   window.__cadernetaVoltar = () => {
     if (!$("lock").hidden) return false;
@@ -2145,6 +2173,8 @@
   setInterval(() => { if (!document.hidden && cloudOn()) cloudSync(); }, 45000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) lafSchedule(); });
   document.addEventListener("visibilitychange", () => { if (!document.hidden) pullSms(); });
+  // com a Caderneta aberta, as SMS que chegam entram sem ter de sair e voltar
+  setInterval(() => { if (!document.hidden && !$("formDlg").open) pullSms(); }, 15000);
   document.addEventListener("visibilitychange", () => { if (!document.hidden && today() !== lastDay) { lastDay = today(); viewMonth = monthOf(lastDay); $("date").value = lastDay; renderView(); } });
 
   if (!IN_APK && "serviceWorker" in navigator && location.protocol !== "file:") {

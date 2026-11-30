@@ -294,6 +294,15 @@ class MainActivity : Activity() {
         @JavascriptInterface
         fun smsLimpar() = SmsLeitor.limpar(this@MainActivity)
 
+        /** Lê e esvazia a fila de SMS recebidas, de uma só vez. */
+        @JavascriptInterface
+        fun smsTirar(): String = SmsLeitor.tirar(this@MainActivity)
+
+        /** SMS da caixa de entrada depois de [desdeMs] (texto com o número em milissegundos). */
+        @JavascriptInterface
+        fun smsDesde(desdeMs: String): String =
+            if (smsPermitido() && SmsLeitor.ativo(this@MainActivity)) SmsLeitor.desde(this@MainActivity, desdeMs.toDoubleOrNull()?.toLong() ?: 0L) else "[]"
+
         @JavascriptInterface
         fun lerSmsAntigas(dias: Int): String =
             if (smsPermitido()) SmsLeitor.antigas(this@MainActivity, dias) else "[]"
